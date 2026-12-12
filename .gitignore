@@ -2,7 +2,6 @@
 *.tfvars
 .terraform
 *.tfstate*
-*.lock.hcl
 *.log
 .vscode
 reports
@@ -22,7 +21,6 @@ Chart.lock
 .nx/cache
 .nx/workspace-data
 
-screenshots
 
 .env
 .direnv
@@ -40,3 +38,5 @@ screenshots
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
+# terraform
+tfplan
