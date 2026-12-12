@@ -11,9 +11,9 @@ variable "name" {
 }
 
 variable "github_repo" {
-  description = "owner/repo allowed to assume the GitHub Actions roles"
+  description = "Repository allowed to assume the GitHub Actions roles, as owner@owner_id/repo@repo_id (the sub_claim_prefix from: gh api repos/OWNER/REPO/actions/oidc/customization/sub)"
   type        = string
-  default     = "petrosyananahit/retail-store-final-project"
+  default     = "petrosyananahit@153360712/retail-store-final-project@1479427178"
 }
 
 variable "subdomain" {

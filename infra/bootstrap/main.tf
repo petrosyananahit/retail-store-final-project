@@ -69,6 +69,8 @@ locals {
 }
 
 # Trust policy shared by both roles: only a workflow running on THIS repo's main branch.
+# The repo is identified by name AND permanent numeric ids, so a repo later re-created
+# under the same name cannot assume these roles.
 data "aws_iam_policy_document" "github_trust" {
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
