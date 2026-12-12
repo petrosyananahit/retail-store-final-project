@@ -95,17 +95,23 @@ jobs:
       - name: terraform apply
         run: terraform apply -input=false tfplan
 
-      - name: Smoke test — the shop answers through the load balancer
+      # /home and /catalog need the catalog service and its database; /cart needs the carts service.
+      # "/" alone is not enough: it answers 200 even when the catalog is down.
+      - name: Smoke test — the main pages answer through the load balancer
         run: |
           URL=$(terraform output -raw app_url)
           echo "App URL: $URL"
           for i in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "$URL/" || true)
-            echo "attempt $i: HTTP $code"
-            if [ "$code" = "200" ]; then
+            failed=""
+            for page in /home /catalog /cart; do
+              code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "$URL$page" || true)
+              echo "attempt $i: $page HTTP $code"
+              [ "$code" = "200" ] || failed="$failed $page"
+            done
+            if [ -z "$failed" ]; then
               echo "### Deployed: $URL" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep 10
           done
-          echo "The app did not return 200 within 5 minutes"; exit 1
+          echo "These pages still fail after 30 attempts:$failed"; exit 1

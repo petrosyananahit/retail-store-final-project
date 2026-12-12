@@ -154,8 +154,22 @@ resource "aws_ecs_task_definition" "this" {
   }])
 }
 
-resource "aws_ecs_service" "this" {
-  for_each = local.services
+# The services start in three steps, each waiting until the previous one is healthy:
+#
+#   1. catalog, carts, orders   (call no other service)
+#   2. checkout                 (calls orders)
+#   3. ui                       (calls all of them)
+#
+# The order matters: a task learns the Service Connect names when it starts, so a service
+# started before the ones it calls cannot find them ("UnknownHostException: catalog").
+#
+# Common to all of them:
+#   deployment_circuit_breaker = a broken image rolls back to the last working version
+#   wait_for_steady_state      = terraform apply fails if the service never becomes healthy
+
+# Step 1
+resource "aws_ecs_service" "backend" {
+  for_each = toset(["catalog", "carts", "orders"])
 
   name            = each.key
   cluster         = aws_ecs_cluster.this.id
@@ -176,31 +190,127 @@ resource "aws_ecs_service" "this" {
       port_name      = "http"
       discovery_name = each.key
       client_alias {
-        dns_name = each.key # "catalog", "carts", ...
+        dns_name = each.key
         port     = 80
       }
     }
   }
 
-  # Only the ui is attached to the load balancer.
-  dynamic "load_balancer" {
-    for_each = each.key == "ui" ? [1] : []
-    content {
-      target_group_arn = aws_lb_target_group.ui.arn
-      container_name   = "ui"
-      container_port   = 8080
-    }
-  }
-  health_check_grace_period_seconds = each.key == "ui" ? 180 : null
-
-  # A broken image rolls back automatically instead of leaving the service down.
   deployment_circuit_breaker {
     enable   = true
     rollback = true
   }
 
-  # Make `terraform apply` (and therefore the pipeline) fail if the service never becomes healthy.
+  wait_for_steady_state = true
+}
+
+# Step 2
+resource "aws_ecs_service" "checkout" {
+  name            = "checkout"
+  cluster         = aws_ecs_cluster.this.id
+  task_definition = aws_ecs_task_definition.this["checkout"].arn
+  desired_count   = 1
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    subnets          = aws_subnet.private[*].id
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = false
+  }
+
+  service_connect_configuration {
+    enabled   = true
+    namespace = aws_service_discovery_http_namespace.this.arn
+    service {
+      port_name      = "http"
+      discovery_name = "checkout"
+      client_alias {
+        dns_name = "checkout"
+        port     = 80
+      }
+    }
+  }
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
   wait_for_steady_state = true
 
-  depends_on = [aws_lb_listener.http]
+  depends_on = [aws_ecs_service.backend]
+}
+
+# Step 3: the only service attached to the load balancer
+resource "aws_ecs_service" "ui" {
+  name            = "ui"
+  cluster         = aws_ecs_cluster.this.id
+  task_definition = aws_ecs_task_definition.this["ui"].arn
+  desired_count   = 1
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    subnets          = aws_subnet.private[*].id
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = false
+  }
+
+  service_connect_configuration {
+    enabled   = true
+    namespace = aws_service_discovery_http_namespace.this.arn
+    service {
+      port_name      = "http"
+      discovery_name = "ui"
+      client_alias {
+        dns_name = "ui"
+        port     = 80
+      }
+    }
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.ui.arn
+    container_name   = "ui"
+    container_port   = 8080
+  }
+  health_check_grace_period_seconds = 180
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  wait_for_steady_state = true
+
+  depends_on = [
+    aws_lb_listener.http,
+    aws_ecs_service.backend,
+    aws_ecs_service.checkout,
+  ]
+}
+
+# The services used to be one resource. These keep the running ones instead of recreating them.
+moved {
+  from = aws_ecs_service.this["catalog"]
+  to   = aws_ecs_service.backend["catalog"]
+}
+
+moved {
+  from = aws_ecs_service.this["carts"]
+  to   = aws_ecs_service.backend["carts"]
+}
+
+moved {
+  from = aws_ecs_service.this["orders"]
+  to   = aws_ecs_service.backend["orders"]
+}
+
+moved {
+  from = aws_ecs_service.this["checkout"]
+  to   = aws_ecs_service.checkout
+}
+
+moved {
+  from = aws_ecs_service.this["ui"]
+  to   = aws_ecs_service.ui
 }
